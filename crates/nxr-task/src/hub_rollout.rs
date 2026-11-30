@@ -173,10 +173,11 @@ pub fn load_if_present(run_id: &str) -> Result<Option<HubRolloutView>, String> {
 /// only fate that may activate. A missing sidecar is not proof Hub was never
 /// reached.
 ///
-/// A sidecar whose phase is `completed` or `awaiting-observation` is returned
-/// as recorded. Reconcile and activate are not called. `Keep` stores a
-/// consumed lease as `completed`, so a later begin takes this path and does
-/// not activate again.
+/// A sidecar whose phase is `completed` is returned as recorded. Reconcile
+/// and activate are not called. `awaiting-observation` calls `reconcile`
+/// again so observation, health, lease status, and rollback can move forward.
+/// That refresh never calls `activate`. `NotBegun` during refresh leaves the
+/// sidecar unchanged. `Keep` stores a consumed lease as `completed`.
 ///
 /// # Errors
 ///
@@ -207,9 +208,12 @@ fn begin_locked(
         write_validated(&prepared)?;
         return apply_fate(intent, &prepared, reconcile, activate);
     };
-    if is_terminal_phase(&saved.phase) {
+    if saved.phase == PHASE_COMPLETED {
         ensure_run(&saved)?;
         return Ok(saved);
+    }
+    if saved.phase == PHASE_AWAITING_OBSERVATION {
+        return refresh_observation(intent, saved, reconcile);
     }
     let phase = saved.phase.clone();
     let current = if phase == PHASE_ACTIVATING {
@@ -225,6 +229,25 @@ fn begin_locked(
         return Err(format!("hub rollout phase {phase} cannot be resumed"));
     };
     apply_fate(intent, &current, reconcile, activate)
+}
+
+/// Read Hub again for a rollout that is already waiting on observation.
+///
+/// `Keep` and `Stopped` update the sidecar. `NotBegun` does not activate and
+/// does not replace the waiting record.
+fn refresh_observation(
+    intent: &HubRolloutView,
+    saved: HubRolloutView,
+    reconcile: impl FnOnce(&HubRolloutView) -> Result<HubLeaseFate, String>,
+) -> Result<HubRolloutView, String> {
+    match reconcile(&saved)? {
+        HubLeaseFate::Keep(view) => persist_keep(intent, view),
+        HubLeaseFate::Stopped(view) => persist_stopped(intent, view),
+        HubLeaseFate::NotBegun => {
+            ensure_run(&saved)?;
+            Ok(saved)
+        }
+    }
 }
 
 fn apply_fate(
@@ -884,9 +907,68 @@ mod tests {
         )
         .expect("reattach");
         assert_eq!(activations.get(), 1);
-        assert_eq!(reconciles.get(), 1);
+        assert_eq!(reconciles.get(), 2);
         assert_eq!(second.hub_operation_id, "hub-op-42");
         assert_eq!(second.phase, PHASE_AWAITING_OBSERVATION);
+    }
+
+    #[test]
+    fn awaiting_observation_refresh_records_health_without_activating() {
+        let _root = isolate();
+        let intent = prepared_intent("run-1", "hub-op-42");
+        let activations = std::cell::Cell::new(0);
+        begin_or_reattach(
+            &intent,
+            |_| Ok(HubLeaseFate::NotBegun),
+            |_| {
+                activations.set(activations.get() + 1);
+                Ok(sample("run-1", "hub-op-42", "issued"))
+            },
+        )
+        .expect("activate");
+        assert_eq!(activations.get(), 1);
+
+        let unchanged = begin_or_reattach(
+            &intent,
+            |current| {
+                assert_eq!(current.phase, PHASE_AWAITING_OBSERVATION);
+                Ok(HubLeaseFate::Keep(current.clone()))
+            },
+            |_| {
+                activations.set(activations.get() + 1);
+                Ok(sample("run-1", "hub-op-42", "issued"))
+            },
+        )
+        .expect("unchanged refresh");
+        assert_eq!(activations.get(), 1);
+        assert_eq!(unchanged.phase, PHASE_AWAITING_OBSERVATION);
+        assert_eq!(unchanged.observation.phase, "steady");
+
+        let mut healthy = sample("run-1", "hub-op-42", "consumed");
+        healthy.observation.phase = "steady".to_owned();
+        healthy.health = "healthy".to_owned();
+        let completed = begin_or_reattach(
+            &intent,
+            |_| Ok(HubLeaseFate::Keep(healthy.clone())),
+            |_| {
+                activations.set(activations.get() + 1);
+                Ok(sample("run-1", "hub-op-42", "issued"))
+            },
+        )
+        .expect("healthy refresh");
+        assert_eq!(activations.get(), 1);
+        assert_eq!(completed.phase, PHASE_COMPLETED);
+        assert_eq!(completed.health, "healthy");
+        assert!(completed.observation.healthy);
+
+        let again = begin_or_reattach(
+            &intent,
+            |_| panic!("completed rollout is not refreshed"),
+            |_| panic!("completed rollout does not activate"),
+        )
+        .expect("completed reattach");
+        assert_eq!(again.phase, PHASE_COMPLETED);
+        assert_eq!(again.health, "healthy");
     }
 
     #[test]

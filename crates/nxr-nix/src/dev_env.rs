@@ -77,10 +77,13 @@ pub enum DevEnvParseError {
 
     /// JSON could not be deserialized.
     #[error("print-dev-env output was not valid JSON: {source}")]
-    InvalidJson {
-        #[from]
-        source: serde_json::Error,
-    },
+    InvalidJson { source: serde_json::Error },
+}
+
+impl From<serde_json::Error> for DevEnvParseError {
+    fn from(source: serde_json::Error) -> Self {
+        Self::InvalidJson { source }
+    }
 }
 
 /// Parse `nix print-dev-env --json` stdout into a [`DevEnvironment`].
