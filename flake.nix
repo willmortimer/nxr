@@ -189,6 +189,7 @@
 
           rustDevInputs = with pkgs; [
             rustToolchain
+            stdenv.cc
             cargo-nextest
             cargo-deny
             python3
@@ -314,6 +315,7 @@
               description = "Run Clippy on the workspace";
               runtimeInputs = [
                 pkgs.rustToolchain
+                pkgs.stdenv.cc
               ];
               text = ''
                 ${hermeticRunnerEnv}
@@ -326,6 +328,7 @@
               description = "Run the Rust test suite";
               runtimeInputs = [
                 pkgs.rustToolchain
+                pkgs.stdenv.cc
                 pkgs.cargo-nextest
                 pkgs.git
                 pkgs.python3
@@ -345,7 +348,7 @@
             rust-test-pkgs = nxrLib.mkRepoApp {
               name = "nxr-rust-test-pkgs";
               description = "Run targeted package tests with the pinned toolchain";
-              runtimeInputs = [ pkgs.rustToolchain pkgs.cargo-nextest pkgs.git pkgs.python3 ]
+              runtimeInputs = [ pkgs.rustToolchain pkgs.stdenv.cc pkgs.cargo-nextest pkgs.git pkgs.python3 ]
                 ++ nixpkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.procps ]
                 ++ nixpkgs.lib.optionals pkgs.stdenv.isDarwin [ pkgs.darwin.ps ];
               text = ''
@@ -359,6 +362,7 @@
               description = "Run cargo-deny (advisories, licenses, bans)";
               runtimeInputs = [
                 pkgs.rustToolchain
+                pkgs.stdenv.cc
                 pkgs.cargo-deny
               ];
               text = ''
@@ -372,6 +376,7 @@
               description = "Fail if docs/CLI_GENERATED.md drifts from Clap help";
               runtimeInputs = [
                 pkgs.rustToolchain
+                pkgs.stdenv.cc
                 pkgs.diffutils
                 pkgs.coreutils
               ];
@@ -394,6 +399,7 @@
               description = "Regenerate docs/CLI_GENERATED.md from Clap help";
               runtimeInputs = [
                 pkgs.rustToolchain
+                pkgs.stdenv.cc
               ];
               text = ''
                 ${hermeticRunnerEnv}
