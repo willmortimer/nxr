@@ -2,9 +2,9 @@
 {
   pkgs,
   src,
+  rustPlatform,
 }:
 let
-  inherit (pkgs) rustPlatform;
 
   advisoryDb = pkgs.fetchgit {
     url = "https://github.com/RustSec/advisory-db";
