@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::artifact_ref::{ArtifactRef, VerifiedArtifactRef};
 use crate::events::{Event, NodeOutcome, RunOutcome};
+use crate::hub_rollout::HubRolloutView;
 use crate::progress::{NodeProgressProjection, ProgressUpdate, StageProgress, project_progress};
 
 pub const RUN_VIEW_V1: &str = "nxr-run-view-v1";
@@ -147,6 +148,10 @@ pub struct RunView {
     /// The authority's reported terminal result, kept separate from the
     /// projection's current completeness and artifact verification state.
     pub reported_outcome: Option<RunOutcome>,
+    /// Recorded Hub rollout sidecar. Omitted when this run has no
+    /// `hub-rollout.json`, so a rollout-free view stays `nxr-run-view-v1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_rollout: Option<HubRolloutView>,
 }
 
 impl RunView {
@@ -187,6 +192,7 @@ impl RunView {
             diagnostics_truncated: false,
             terminal_receipt_observed: false,
             reported_outcome: None,
+            hub_rollout: None,
         })
     }
 

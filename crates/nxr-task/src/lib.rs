@@ -27,6 +27,7 @@ pub mod execute;
 pub mod execution_spec;
 pub mod failure;
 pub mod graph;
+pub mod hub_rollout;
 pub mod idempotency;
 pub mod identity;
 pub mod matrix;

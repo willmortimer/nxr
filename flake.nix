@@ -17,20 +17,28 @@
   outputs =
     inputs@{ flake-parts, nixpkgs, nixpkgsIntelDarwin, rust-overlay, ... }:
     let
-      rustToolchainOverlay = final: _prev: {
-        rustToolchain = final.rust-bin.stable."1.100.0".default.override {
-          extensions = [
-            "rustfmt"
-            "clippy"
-            "rust-src"
-            "rust-analyzer"
-          ];
+      rustToolchainOverlay = _final: prev:
+        let
+          # Keep nixpkgs rustc. rust-overlay reads it while building the
+          # aggregated toolchain, so replacing it recurses.
+          rustToolchain = prev.rust-bin.stable."1.100.0".default.override {
+            extensions = [
+              "rustfmt"
+              "clippy"
+              "rust-src"
+              "rust-analyzer"
+            ];
+          };
+        in
+        {
+          inherit rustToolchain;
+          # A separate attribute. Replacing pkgs.rustPlatform makes the
+          # toolchain's own build closure depend on the toolchain.
+          nxrRustPlatform = prev.makeRustPlatform {
+            cargo = rustToolchain;
+            rustc = rustToolchain;
+          };
         };
-        rustc = final.rustToolchain;
-        cargo = final.rustToolchain;
-        rustfmt = final.rustToolchain;
-        clippy = final.rustToolchain;
-      };
       pkgsFor = system:
         import (if system == "x86_64-darwin" then nixpkgsIntelDarwin else nixpkgs) {
           inherit system;
@@ -111,10 +119,14 @@
             root = ./.;
           };
 
-          nxr = pkgs.callPackage ./nix/packages/nxr.nix { inherit src; };
+          nxr = pkgs.callPackage ./nix/packages/nxr.nix {
+            inherit src;
+            rustPlatform = pkgs.nxrRustPlatform;
+          };
 
           qualityChecks = import ./nix/checks/quality.nix {
             inherit pkgs src;
+            rustPlatform = pkgs.nxrRustPlatform;
           };
 
           flakeSchemaCheck = import ./nix/checks/flake-schema.nix {
@@ -176,11 +188,8 @@
           '';
 
           rustDevInputs = with pkgs; [
-            rustc
-            cargo
-            rustfmt
-            clippy
-            rust-analyzer
+            rustToolchain
+            stdenv.cc
             cargo-nextest
             cargo-deny
             python3
@@ -281,8 +290,7 @@
               name = "nxr-fmt";
               description = "Format the Rust workspace (pass --check for CI)";
               runtimeInputs = [
-                pkgs.cargo
-                pkgs.rustfmt
+                pkgs.rustToolchain
               ];
               text = ''
                 ${hermeticRunnerEnv}
@@ -294,8 +302,7 @@
               name = "nxr-fmt-check";
               description = "Verify Rust formatting (CI)";
               runtimeInputs = [
-                pkgs.cargo
-                pkgs.rustfmt
+                pkgs.rustToolchain
               ];
               text = ''
                 ${hermeticRunnerEnv}
@@ -307,9 +314,8 @@
               name = "nxr-lint";
               description = "Run Clippy on the workspace";
               runtimeInputs = [
-                pkgs.cargo
-                pkgs.clippy
-                pkgs.rustc
+                pkgs.rustToolchain
+                pkgs.stdenv.cc
               ];
               text = ''
                 ${hermeticRunnerEnv}
@@ -321,9 +327,9 @@
               name = "nxr-test";
               description = "Run the Rust test suite";
               runtimeInputs = [
-                pkgs.cargo
+                pkgs.rustToolchain
+                pkgs.stdenv.cc
                 pkgs.cargo-nextest
-                pkgs.rustc
                 pkgs.git
                 pkgs.python3
               ] ++ nixpkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.procps ]
@@ -342,7 +348,7 @@
             rust-test-pkgs = nxrLib.mkRepoApp {
               name = "nxr-rust-test-pkgs";
               description = "Run targeted package tests with the pinned toolchain";
-              runtimeInputs = [ pkgs.cargo pkgs.cargo-nextest pkgs.rustc pkgs.git pkgs.python3 ]
+              runtimeInputs = [ pkgs.rustToolchain pkgs.stdenv.cc pkgs.cargo-nextest pkgs.git pkgs.python3 ]
                 ++ nixpkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.procps ]
                 ++ nixpkgs.lib.optionals pkgs.stdenv.isDarwin [ pkgs.darwin.ps ];
               text = ''
@@ -355,7 +361,8 @@
               name = "nxr-deny";
               description = "Run cargo-deny (advisories, licenses, bans)";
               runtimeInputs = [
-                pkgs.cargo
+                pkgs.rustToolchain
+                pkgs.stdenv.cc
                 pkgs.cargo-deny
               ];
               text = ''
@@ -368,8 +375,8 @@
               name = "nxr-cli-ref";
               description = "Fail if docs/CLI_GENERATED.md drifts from Clap help";
               runtimeInputs = [
-                pkgs.cargo
-                pkgs.rustc
+                pkgs.rustToolchain
+                pkgs.stdenv.cc
                 pkgs.diffutils
                 pkgs.coreutils
               ];
@@ -391,8 +398,8 @@
               name = "nxr-cli-ref-gen";
               description = "Regenerate docs/CLI_GENERATED.md from Clap help";
               runtimeInputs = [
-                pkgs.cargo
-                pkgs.rustc
+                pkgs.rustToolchain
+                pkgs.stdenv.cc
               ];
               text = ''
                 ${hermeticRunnerEnv}

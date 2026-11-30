@@ -80,7 +80,11 @@ pub fn query(name: &str, arguments: &Value, workspace: Option<&Path>) -> Result<
         })
         .transpose()?;
     match name {
-        "runs_inspect" => serde_json::to_value(reader.view()?).map_err(|error| error.to_string()),
+        "runs_inspect" => {
+            let mut view = reader.view()?;
+            view.hub_rollout = nxr_task::hub_rollout::load_if_present(run_id)?;
+            serde_json::to_value(view).map_err(|error| error.to_string())
+        }
         "runs_get_summary" => {
             let view = reader.view()?;
             Ok(
