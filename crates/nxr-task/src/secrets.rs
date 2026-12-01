@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use nxr_core::config::{BindingProvider, SecretBinding, SecretBindings, TrustedProject};
 use tempfile::NamedTempFile;
@@ -158,10 +158,16 @@ fn resolve_secret_value(
     env_lookup: &impl Fn(&str) -> Option<String>,
 ) -> Result<String, ContextError> {
     match entry.provider {
-        SecretProvider::Env => env_lookup(&entry.reference).ok_or(ContextError::MissingSecret {
-            slot: entry.name.clone(),
-            reference: entry.reference.clone(),
-        }),
+        // A user binding for the ref overrides the caller-environment lookup
+        // (how a `kage` binding serves a secret declared with the default
+        // provider). Such refs are trust-checked like non-env refs.
+        SecretProvider::Env => match bindings.bindings.get(&entry.reference) {
+            Some(binding) => resolve_binding_value(binding, &entry.reference, &entry.name),
+            None => env_lookup(&entry.reference).ok_or(ContextError::MissingSecret {
+                slot: entry.name.clone(),
+                reference: entry.reference.clone(),
+            }),
+        },
         SecretProvider::File | SecretProvider::Sops | SecretProvider::SopsNix => {
             let binding =
                 bindings
@@ -220,6 +226,7 @@ fn resolve_binding_value(
             let key = binding.key.as_deref().unwrap_or("value");
             decrypt_sops_key(path, key, slot, reference)
         }
+        BindingProvider::Kage => resolve_kage_binding(binding, reference, slot),
         BindingProvider::Keychain | BindingProvider::OnePassword | BindingProvider::Vault => {
             Err(ContextError::UnsupportedBindingProvider {
                 slot: slot.to_owned(),
@@ -228,6 +235,84 @@ fn resolve_binding_value(
             })
         }
     }
+}
+
+/// Default program for `provider = "kage"` bindings.
+pub const KAGE_PROGRAM: &str = "kage";
+
+/// The Kage reference a `kage` binding resolves.
+fn kage_reference(binding: &SecretBinding, logical_ref: &str) -> String {
+    if let Some(r) = binding.reference.as_deref().filter(|r| !r.is_empty()) {
+        return r.to_owned();
+    }
+    match (binding.environment.as_deref(), binding.slot.as_deref()) {
+        (Some(env), Some(slot)) => format!("project:{env}/{slot}"),
+        _ => logical_ref.to_owned(),
+    }
+}
+
+/// Arguments for `kage secret resolve` (no shell; the ref follows `--`).
+fn kage_resolve_args(binding: &SecretBinding, kage_ref: &str) -> Vec<String> {
+    let mut args = vec![
+        "secret".to_owned(),
+        "resolve".to_owned(),
+        "--for".to_owned(),
+        "nxr".to_owned(),
+    ];
+    if let Some(project) = binding.project.as_deref().filter(|p| !p.is_empty()) {
+        args.push("--repo".to_owned());
+        args.push(project.to_owned());
+    }
+    args.push("--".to_owned());
+    args.push(kage_ref.to_owned());
+    args
+}
+
+/// Resolve a `kage` binding by spawning `kage secret resolve <ref> --for nxr`.
+///
+/// Kage releases the value through kaged (presence, policy and audit are
+/// Kage's) and writes it raw to stdout. The value is never logged; on failure
+/// only Kage's stderr is reported.
+fn resolve_kage_binding(
+    binding: &SecretBinding,
+    reference: &str,
+    slot: &str,
+) -> Result<String, ContextError> {
+    let kage_ref = kage_reference(binding, reference);
+    let program = binding
+        .path
+        .as_deref()
+        .filter(|p| !p.is_empty())
+        .unwrap_or(KAGE_PROGRAM);
+    let output = Command::new(program)
+        .args(kage_resolve_args(binding, &kage_ref))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|error| ContextError::KageResolve {
+            slot: slot.to_owned(),
+            reference: reference.to_owned(),
+            message: format!("failed to run {program}: {error}"),
+        })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let message: String = stderr.trim().chars().take(500).collect();
+        return Err(ContextError::KageResolve {
+            slot: slot.to_owned(),
+            reference: reference.to_owned(),
+            message: if message.is_empty() {
+                format!("kage exited with {}", output.status)
+            } else {
+                message
+            },
+        });
+    }
+    String::from_utf8(output.stdout).map_err(|_| ContextError::KageResolve {
+        slot: slot.to_owned(),
+        reference: reference.to_owned(),
+        message: "kage returned a value that is not UTF-8".to_owned(),
+    })
 }
 
 fn deliver_as_file(
@@ -270,6 +355,23 @@ fn decrypt_sops_key(
         message: error.to_string(),
     })?;
     Ok(value.trim_end_matches('\n').to_owned())
+}
+
+/// Logical refs that need project trust: every ref when any entry uses a
+/// non-env provider, plus env-provider refs that a user binding overrides.
+#[must_use]
+pub fn refs_requiring_trust(entries: &[PlanSecretEntry], bindings: &SecretBindings) -> Vec<String> {
+    if entries
+        .iter()
+        .any(|entry| entry.provider != SecretProvider::Env)
+    {
+        return secret_refs_for_entries(entries);
+    }
+    entries
+        .iter()
+        .filter(|entry| bindings.bindings.contains_key(&entry.reference))
+        .map(|entry| entry.reference.clone())
+        .collect()
 }
 
 /// Collect logical refs from plan secret entries (for authorization).
@@ -382,6 +484,10 @@ mod tests {
                 path: Some(secret_path.to_string_lossy().into_owned()),
                 env: None,
                 key: None,
+                reference: None,
+                project: None,
+                environment: None,
+                slot: None,
             },
         );
         let resolved = resolve_context_secrets(
@@ -411,6 +517,10 @@ mod tests {
                 path: None,
                 env: None,
                 key: None,
+                reference: None,
+                project: None,
+                environment: None,
+                slot: None,
             },
         );
         let error = resolve_context_secrets(
@@ -428,6 +538,154 @@ mod tests {
             error,
             ContextError::UnsupportedBindingProvider { .. }
         ));
+    }
+
+    fn fake_kage() -> String {
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake-kage").to_owned()
+    }
+
+    fn kage_binding(reference: Option<&str>) -> SecretBinding {
+        SecretBinding {
+            provider: BindingProvider::Kage,
+            path: Some(fake_kage()),
+            env: None,
+            key: None,
+            reference: reference.map(str::to_owned),
+            project: None,
+            environment: None,
+            slot: None,
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kage_binding_resolves_through_the_kage_cli_and_applies_delivery() {
+        let mut bindings = SecretBindings::default();
+        bindings.bindings.insert(
+            "acme/prod/db".to_owned(),
+            kage_binding(Some("project:prod/DATABASE_URL")),
+        );
+        bindings.bindings.insert(
+            "acme/dev/tls".to_owned(),
+            kage_binding(Some("acme/api/dev/tls_key")),
+        );
+        bindings
+            .bindings
+            .insert("acme/ci/token".to_owned(), kage_binding(None));
+        let resolved = resolve_context_secrets(
+            &[
+                // Declared with the default env provider: the binding wins.
+                entry(
+                    "DATABASE_URL",
+                    "acme/prod/db",
+                    SecretDelivery::Env,
+                    SecretProvider::Env,
+                ),
+                entry(
+                    "TLS_KEY",
+                    "acme/dev/tls",
+                    SecretDelivery::File,
+                    SecretProvider::File,
+                ),
+                entry(
+                    "CI_TOKEN",
+                    "acme/ci/token",
+                    SecretDelivery::Stdin,
+                    SecretProvider::Sops,
+                ),
+            ],
+            &bindings,
+            |_| Some("caller-env-must-not-be-used".to_owned()),
+        )
+        .expect("resolve");
+        assert_eq!(
+            resolved
+                .env_overrides
+                .get("DATABASE_URL")
+                .map(String::as_str),
+            Some("kage-db-value")
+        );
+        let path = resolved.env_overrides.get("TLS_KEY").expect("file path");
+        assert_eq!(fs::read_to_string(path).expect("read"), "kage-tls-value");
+        // No binding ref: the logical ref is the Kage ref.
+        assert_eq!(
+            resolved.stdin_payload.as_deref(),
+            Some(b"kage-ci-value".as_slice())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kage_binding_passes_args_without_a_shell() {
+        let mut binding = kage_binding(None);
+        binding.project = Some("/src/acme project".to_owned());
+        binding.environment = Some("dev".to_owned());
+        binding.slot = Some("API_TOKEN".to_owned());
+        assert_eq!(kage_reference(&binding, "logical"), "project:dev/API_TOKEN");
+        let mut bindings = SecretBindings::default();
+        binding.reference = Some("echo-args".to_owned());
+        bindings.bindings.insert("x".to_owned(), binding);
+        let resolved = resolve_context_secrets(
+            &[entry("ARGS", "x", SecretDelivery::Env, SecretProvider::File)],
+            &bindings,
+            |_| None,
+        )
+        .expect("resolve");
+        assert_eq!(
+            resolved.env_overrides.get("ARGS").map(String::as_str),
+            Some("secret|resolve|--for|nxr|--repo|/src/acme project|--|echo-args")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kage_failure_reports_kage_stderr_only() {
+        let mut bindings = SecretBindings::default();
+        bindings
+            .bindings
+            .insert("p".to_owned(), kage_binding(Some("deny/me")));
+        let error = resolve_context_secrets(
+            &[entry("TOKEN", "p", SecretDelivery::Env, SecretProvider::File)],
+            &bindings,
+            |_| None,
+        )
+        .expect_err("denied");
+        assert!(matches!(error, ContextError::KageResolve { .. }));
+        assert!(error.to_string().contains("denied by policy"), "{error}");
+        assert!(error.to_string().contains("TOKEN"));
+
+        let mut missing = kage_binding(Some("x/y"));
+        missing.path = Some("/nonexistent/kage".to_owned());
+        bindings.bindings.insert("p".to_owned(), missing);
+        let error = resolve_context_secrets(
+            &[entry("TOKEN", "p", SecretDelivery::Env, SecretProvider::File)],
+            &bindings,
+            |_| None,
+        )
+        .expect_err("missing binary");
+        assert!(error.to_string().contains("failed to run"), "{error}");
+    }
+
+    #[test]
+    fn bound_env_refs_require_trust() {
+        let mut bindings = SecretBindings::default();
+        bindings
+            .bindings
+            .insert("acme/prod/db".to_owned(), kage_binding(None));
+        let entries = [
+            entry("DB", "acme/prod/db", SecretDelivery::Env, SecretProvider::Env),
+            entry("HOME_TOKEN", "NXR_TOKEN", SecretDelivery::Env, SecretProvider::Env),
+        ];
+        assert_eq!(
+            refs_requiring_trust(&entries, &bindings),
+            vec!["acme/prod/db".to_owned()]
+        );
+        assert!(refs_requiring_trust(&entries, &SecretBindings::default()).is_empty());
+        let mixed = [
+            entries[1].clone(),
+            entry("K", "k/ref", SecretDelivery::File, SecretProvider::Sops),
+        ];
+        assert_eq!(refs_requiring_trust(&mixed, &bindings).len(), 2);
     }
 
     #[test]

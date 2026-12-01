@@ -6,8 +6,8 @@ use std::process::Command;
 
 use nxr_core::config::{SecretBindings, UserConfig, load_secret_bindings, load_user_config};
 use nxr_task::{
-    ContextError, PlanSecretEntry, ResolvedSecrets, SecretProvider, authorize_secret_refs,
-    merge_spawn_env_overrides, resolve_context_secrets, secret_refs_for_entries,
+    ContextError, PlanSecretEntry, ResolvedSecrets, authorize_secret_refs,
+    merge_spawn_env_overrides, refs_requiring_trust, resolve_context_secrets,
 };
 
 /// Prepared spawn-time secret material (keep alive until the child exits).
@@ -107,7 +107,7 @@ pub fn prepare_spawn_secrets(
         return Ok(empty_spawn_secrets());
     }
 
-    let trust_refs = refs_requiring_trust(entries);
+    let trust_refs = refs_requiring_trust(entries, bindings);
     if !trust_refs.is_empty() && !user_config.trusted_projects.is_empty() {
         authorize_secret_refs(project_id, &trust_refs, &user_config.trusted_projects)?;
     }
@@ -123,16 +123,6 @@ pub fn prepare_spawn_secrets(
 
 fn empty_spawn_secrets() -> SpawnSecrets {
     SpawnSecrets::empty()
-}
-
-pub fn refs_requiring_trust(entries: &[PlanSecretEntry]) -> Vec<String> {
-    if entries
-        .iter()
-        .all(|entry| entry.provider == SecretProvider::Env)
-    {
-        return Vec::new();
-    }
-    secret_refs_for_entries(entries)
 }
 
 #[cfg(test)]

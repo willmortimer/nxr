@@ -60,6 +60,12 @@ pub enum ContextError {
         reference: String,
         message: String,
     },
+    /// `kage secret resolve` failed (Kage's own message; never a value).
+    KageResolve {
+        slot: String,
+        reference: String,
+        message: String,
+    },
     /// A context requires confirmation but stdin is not interactive.
     ConfirmRequiredNonInteractive { context: String, task: String },
     /// A context confirmation prompt was declined.
@@ -134,6 +140,14 @@ impl fmt::Display for ContextError {
                 f,
                 "sops decrypt failed for slot {slot}, ref {reference}: {message}"
             ),
+            Self::KageResolve {
+                slot,
+                reference,
+                message,
+            } => write!(
+                f,
+                "kage could not resolve slot {slot}, ref {reference}: {message}"
+            ),
             Self::ConfirmRequiredNonInteractive { context, task } => write!(
                 f,
                 "context {context} for task {task} requires confirmation but stdin is not interactive (set {NXR_ASSUME_YES_ENV}=1 or run in a terminal)"
@@ -177,6 +191,7 @@ fn binding_provider_label(provider: nxr_core::config::BindingProvider) -> &'stat
         nxr_core::config::BindingProvider::Keychain => "keychain",
         nxr_core::config::BindingProvider::OnePassword => "1password",
         nxr_core::config::BindingProvider::Vault => "vault",
+        nxr_core::config::BindingProvider::Kage => "kage",
     }
 }
 

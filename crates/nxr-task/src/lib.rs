@@ -191,8 +191,8 @@ pub use schema::{
     validate_working_directory,
 };
 pub use secrets::{
-    ResolvedSecrets, SecureTempFile, authorize_secret_refs, resolve_context_secrets,
-    secret_refs_for_entries,
+    KAGE_PROGRAM, ResolvedSecrets, SecureTempFile, authorize_secret_refs, refs_requiring_trust,
+    resolve_context_secrets, secret_refs_for_entries,
 };
 pub use selectors::{
     APP_PREFIX, CATEGORY_PREFIX, CHANGED_SELECTOR, ListSelectorResolution, ParsedSelector,

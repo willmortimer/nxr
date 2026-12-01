@@ -303,7 +303,10 @@ task `shell` / `context` / `parameters` fields are present (override with
 `nxr.<system>.contexts`. Runtime **env-provider** secret delivery (`delivery =
 "env"`) and clean/inherit environment application for task nodes are implemented
 (H3); `file` / `stdin`, Home Manager bindings, and full inherit-mode env policy
-remain later work (see [EXECUTION_CONTEXT.md](EXECUTION_CONTEXT.md)). Typed
+remain later work (see [EXECUTION_CONTEXT.md](EXECUTION_CONTEXT.md)). User
+secret bindings (`secret-bindings.toml`) may resolve a context secret through
+the optional `kage` CLI (`provider = "kage"`); the task document only ever names
+the logical ref. Typed
 `parameters` resolve at spawn into `NXR_PARAM_<NAME>` environment variables;
 plans and events list parameter names only (no values). CLI `--set name=value`
 overrides env/defaults; required parameters without a value fail closed in CI

@@ -12,12 +12,28 @@ use serde::Deserialize;
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
 pub struct SecretBinding {
     pub provider: BindingProvider,
+    /// `file` / `sops` / `sops-nix`: the file. `kage`: the `kage` binary
+    /// (default: `kage` on `PATH`).
     #[serde(default)]
     pub path: Option<String>,
     #[serde(default)]
     pub env: Option<String>,
     #[serde(default)]
     pub key: Option<String>,
+    /// `kage`: the Kage reference (`<kage-env>/<name>` or
+    /// `project:<environment>/<SLOT>`). Default: the logical ref, or
+    /// `project:<environment>/<slot>` when both are set.
+    #[serde(default, rename = "ref")]
+    pub reference: Option<String>,
+    /// `kage`: repository holding `.kage/project.toml` (default: cwd).
+    #[serde(default)]
+    pub project: Option<String>,
+    /// `kage`: manifest environment of a project slot.
+    #[serde(default)]
+    pub environment: Option<String>,
+    /// `kage`: slot name of a project environment.
+    #[serde(default)]
+    pub slot: Option<String>,
 }
 
 /// Provider ids accepted in `secret-bindings.toml`.
@@ -32,6 +48,9 @@ pub enum BindingProvider {
     #[serde(rename = "1password")]
     OnePassword,
     Vault,
+    /// Kage: resolved by spawning `kage secret resolve` (Kage owns presence,
+    /// policy and audit; nxr links no Kage code).
+    Kage,
 }
 
 /// Trust policy for a canonical project identity (for example `github.com/org/repo`).
@@ -221,5 +240,32 @@ path = "/run/secrets/token"
             bindings.bindings["prod/token"].provider,
             BindingProvider::File
         );
+    }
+
+    #[test]
+    fn kage_binding_parses() {
+        let raw: SecretBindingsFile = toml::from_str(
+            r#"
+[bindings."acme/prod/db"]
+provider = "kage"
+ref = "project:prod/DATABASE_URL"
+
+[bindings."acme/dev/token"]
+provider = "kage"
+project = "/src/acme"
+environment = "dev"
+slot = "API_TOKEN"
+path = "/run/current-system/sw/bin/kage"
+"#,
+        )
+        .expect("parse");
+        let bindings = raw.into_bindings();
+        let db = &bindings.bindings["acme/prod/db"];
+        assert_eq!(db.provider, BindingProvider::Kage);
+        assert_eq!(db.reference.as_deref(), Some("project:prod/DATABASE_URL"));
+        let token = &bindings.bindings["acme/dev/token"];
+        assert_eq!(token.environment.as_deref(), Some("dev"));
+        assert_eq!(token.slot.as_deref(), Some("API_TOKEN"));
+        assert_eq!(token.project.as_deref(), Some("/src/acme"));
     }
 }

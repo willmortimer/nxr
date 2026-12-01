@@ -129,6 +129,23 @@ replace nix-direnv activation or decrypt secrets into `.envrc`.
 
 See [EXECUTION_CONTEXT.md](EXECUTION_CONTEXT.md) §2.
 
+### Kage projects
+
+Projects that use Kage keep secrets out of `.envrc` the same way. Kage's
+`shell-hook` exports only non-secret context (project, environment and task
+names) and a `kr` wrapper around `kage run`:
+
+```sh
+# .envrc
+use flake
+eval "$(kage shell-hook bash)"
+```
+
+Secret-bearing commands run through `nxr task` (with a `provider = "kage"`
+binding, [EXECUTION_CONTEXT.md](EXECUTION_CONTEXT.md) §3) or `kage run`, which
+deliver values to that one process. Kage is an optional external CLI; nxr
+does not require or link it.
+
 ## 3b. Home Manager (`homeManagerModules.default`)
 
 For permanent install outside a project flake, import the reusable module into

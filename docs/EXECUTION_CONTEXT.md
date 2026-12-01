@@ -485,6 +485,7 @@ No secret **values** enter flake evaluation.
 | `file` | Read or pass an existing runtime file |
 | `sops` | Decrypt a named key from an encrypted SOPS file |
 | `sops-nix` | Pass an activation-provisioned runtime path |
+| `kage` | Binding only: spawn `kage secret resolve <ref> --for nxr`; Kage releases the value (presence, policy, audit) |
 
 #### Env provider (H3 — partial runtime)
 
@@ -511,8 +512,36 @@ key = "kubeconfig"
 
 The same table may live under `[secret_bindings]` in `~/.config/nxr/config.toml`.
 Binding providers: `env` (`env = "VAR"`), `file` / `sops-nix` (`path`), `sops`
-(`path` + `key`). `keychain`, `1password`, and `vault` return clear
-`UnsupportedProvider` errors.
+(`path` + `key`), `kage` (below). `keychain`, `1password`, and `vault` return
+clear `UnsupportedProvider` errors.
+
+A binding for a ref the project declares with the default `env` provider
+overrides the caller-environment lookup; such refs then need project trust like
+non-env refs.
+
+#### Kage provider (`provider = "kage"`)
+
+```toml
+[bindings."acme/prod/db"]
+provider = "kage"
+ref = "project:prod/DATABASE_URL"     # or "<kage-env>/<name>"; default: the logical ref
+
+[bindings."acme/dev/token"]
+provider = "kage"
+environment = "dev"                   # = ref "project:dev/API_TOKEN"
+slot = "API_TOKEN"
+project = "/home/me/src/acme-api"     # repo with .kage/project.toml (default: cwd)
+path = "/run/current-system/sw/bin/kage"   # kage binary (default: `kage` on PATH)
+```
+
+nxr runs `kage secret resolve --for nxr [--repo <project>] -- <ref>` directly
+(no shell), with stdin closed, and takes stdout as the value. Kage releases it
+through kaged `secret_release` (or the project environment's Kage Vault Server),
+so presence, grants and audit stay Kage's. nxr then applies the slot's own
+delivery mode; the value never enters flake evaluation, `.envrc`, plans, events
+or logs. A failure reports Kage's stderr (`ContextError::KageResolve`). nxr
+calls the `kage` CLI only; it links no Kage crate, and Kage does not depend on
+nxr (Kage docs: `docs/runtime/PROJECT_CONTRACTS.md`).
 
 Project trust (`[trusted_projects."github.com/org/repo"]` with `allowed_secrets`)
 is required before non-env secrets resolve when trust entries exist.

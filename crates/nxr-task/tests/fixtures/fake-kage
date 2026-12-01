@@ -1,0 +1,35 @@
+#!/bin/sh
+# Test double for `kage secret resolve <ref> --for nxr` (nxr `kage` provider).
+# Prints fixed fake values on stdout, like Kage: raw value, no newline.
+# Not a real secret store; values are fixtures.
+set -eu
+if [ "${1:-}" != "secret" ] || [ "${2:-}" != "resolve" ]; then
+  echo "fake-kage: unexpected command: $*" >&2
+  exit 64
+fi
+ref=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--" ]; then ref="$arg"; fi
+  if [ "$arg" = "--" ]; then prev="--"; else prev="$arg"; fi
+done
+case "$ref" in
+  project:prod/DATABASE_URL) printf '%s' 'kage-db-value' ;;
+  acme/api/dev/tls_key) printf '%s' 'kage-tls-value' ;;
+  acme/ci/token) printf '%s' 'kage-ci-value' ;;
+  echo-args)
+    out=""
+    for arg in "$@"; do
+      if [ -z "$out" ]; then out="$arg"; else out="$out|$arg"; fi
+    done
+    printf '%s' "$out"
+    ;;
+  deny/*)
+    echo "kage: denied by policy (secret_release requires presence)" >&2
+    exit 1
+    ;;
+  *)
+    echo "fake-kage: unknown ref $ref" >&2
+    exit 2
+    ;;
+esac
