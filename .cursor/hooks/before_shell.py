@@ -128,6 +128,26 @@ def allowed_discovery_page(text: str) -> bool:
     )
 
 
+def without_quoted(text: str) -> str:
+    """A quoted ssh script is not a local cargo or nix invocation."""
+    return re.sub(
+        r"""'(?:\\.|[^'])*'|"(?:\\.|[^"])*"|`(?:\\.|[^`])*`""",
+        " ",
+        text,
+    )
+
+
+def allowed_cargo_dev(text: str) -> bool:
+    """cargo test, fmt, or check. A chain is allowed only when every segment is one of those."""
+    body = re.sub(r"^\s*unset\s+RUSTUP_TOOLCHAIN\s*;\s*", "", text.strip())
+    if any(token in body for token in (";", "||", "|", "`", "$(")):
+        return False
+    parts = [part.strip() for part in body.split("&&")]
+    if not parts or any(not part for part in parts):
+        return False
+    return all(re.match(r"cargo\s+(test|fmt|check)\b", part) for part in parts)
+
+
 def confirms_nix(text: str) -> bool:
     """nix develop asks. nix build asks unless every output is a flake check."""
     if re.search(r"(^|[;&|`(]\s*)nix\s+develop\b", text):
@@ -172,7 +192,10 @@ def decide(command: str) -> dict:
         return ask(
             "This nxr command is not a known local check. Confirm it before it changes local or remote state."
         )
-    if re.search(r"(^|[;&|`(\s])\s*cargo\b", text) or confirms_nix(text):
+    local = without_quoted(text)
+    if allowed_cargo_dev(local):
+        return {"permission": "allow"}
+    if re.search(r"(^|[;&|`(\s])\s*cargo\b", local) or confirms_nix(local):
         return ask(
             "Prefer nxr list and nxr task. cargo, nix build, and nix develop need confirmation."
         )
