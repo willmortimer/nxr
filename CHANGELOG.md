@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `nxr task <name> --execution remote` submits one flake task as a `native_command` leaf (`nix run .#<app>`) through the existing `nixplane execution` path.
+
 ## [3.9.5] - 2026-11-24
 
 ### Added

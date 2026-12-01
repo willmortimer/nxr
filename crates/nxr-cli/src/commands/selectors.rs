@@ -71,6 +71,43 @@ pub fn tokens_without_changed(tokens: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// Resolve one flake task to its local checkout, canonical id, and app leaf.
+///
+/// # Errors
+///
+/// Returns [`SelectorCommandError`] when the flake is not local, the name does
+/// not resolve to exactly one task, or that task has no app.
+pub fn remote_task_target(
+    flake_arg: Option<&str>,
+    nix_override: Option<&str>,
+    refresh_discovery: bool,
+    nix_flags: &OptionalNixFlags,
+    name: &str,
+) -> Result<(std::path::PathBuf, String, String), SelectorCommandError> {
+    let invocation_cwd = current_invocation_directory()?;
+    let flake = resolve_flake(flake_arg, &invocation_cwd)?;
+    let root = flake.local_root.clone().ok_or_else(|| {
+        SelectorCommandError::Usage("remote execution needs a local flake".to_owned())
+    })?;
+    let adapter = build_adapter(nix_override)?;
+    let document =
+        discover_task_document_for_flake(&flake, &adapter, refresh_discovery, nix_flags)?;
+    let resolution = resolve_task_targets(&document, &[name.to_owned()])?;
+    if resolution.use_affected || resolution.tasks.len() != 1 {
+        return Err(SelectorCommandError::Usage(
+            "remote execution submits one task".to_owned(),
+        ));
+    }
+    let task_id = resolution.tasks[0].clone();
+    let app = document
+        .tasks
+        .get(&task_id)
+        .map(|task| task.app.clone())
+        .filter(|app| !app.is_empty())
+        .ok_or_else(|| SelectorCommandError::Usage(format!("task `{task_id}` has no app")))?;
+    Ok((root.into_std_path_buf(), task_id, app))
+}
+
 /// Load the flake task document for selector expansion.
 pub fn load_task_document(
     flake_arg: Option<&str>,

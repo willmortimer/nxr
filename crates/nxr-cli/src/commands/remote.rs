@@ -4,6 +4,7 @@
 //! attempt, fetches each declared output, and writes the receipt. This is not
 //! a scheduler.
 
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -24,6 +25,39 @@ use nxr_core::diagnostics::exit;
 /// Returns [`WorkflowError`] when the spec cannot be built or `nixplane` fails
 /// before an attempt exists. A remote task that exits nonzero is `Ok(code)`.
 pub fn execute(name: &str, jsonl: bool) -> Result<i32, WorkflowError> {
+    execute_prepared(name, jsonl, None)
+}
+
+/// Submit one flake task as `nix run .#<app>` through the existing remote path.
+///
+/// The worker only runs a `native_command` leaf. This builds that leaf from the
+/// task's app and reuses submit, poll, and fetch.
+///
+/// # Errors
+///
+/// Returns [`WorkflowError`] when the spec cannot be written or `nixplane` fails
+/// before an attempt exists. A remote task that exits nonzero is `Ok(code)`.
+pub fn submit_task_app(
+    root: &Path,
+    task_id: &str,
+    app: &str,
+    args: &[String],
+    jsonl: bool,
+) -> Result<i32, WorkflowError> {
+    let scratch = tempfile::tempdir().map_err(|error| {
+        WorkflowError::new(exit::PROCESS_SUPERVISION, format!("temp dir: {error}"))
+    })?;
+    let spec_path = scratch.path().join("execution-spec.json");
+    let source_path = scratch.path().join("source-set.json");
+    write_flake_task_files(root, task_id, app, args, &spec_path, &source_path)?;
+    execute_prepared(task_id, jsonl, Some((spec_path, source_path)))
+}
+
+fn execute_prepared(
+    name: &str,
+    jsonl: bool,
+    prepared: Option<(PathBuf, PathBuf)>,
+) -> Result<i32, WorkflowError> {
     let mut last_phase = String::new();
     let saved_for_run = if std::env::var("NIXPLANE_REATTACH").ok().as_deref() == Some("1") {
         let root = receipt_root()?;
@@ -46,7 +80,7 @@ pub fn execute(name: &str, jsonl: bool) -> Result<i32, WorkflowError> {
     let mut status = crate::output_task::PhaseStatus::detect();
     let nixplane = std::env::var("NIXPLANE").unwrap_or_else(|_| "nixplane".to_owned());
     let root = receipt_root()?;
-    let (spec_path, source_path, scratch) = prepare_paths(name)?;
+    let (spec_path, source_path, scratch) = resolve_paths(name, prepared)?;
     let mut spec: Value = read_json(&spec_path)?;
     if std::env::var("NIXPLANE_PREPARED_SPEC").is_err() {
         apply_rerun(&mut spec)?;
@@ -581,6 +615,102 @@ pub(crate) fn admission_phase_json(attempt: &str, node: &str) -> String {
         detail: None,
     };
     serde_json::to_string(&event).unwrap_or_default()
+}
+
+/// Argv the worker runs for a flake task. The app script is the leaf.
+#[must_use]
+pub(crate) fn remote_task_argv(app: &str, args: &[String]) -> Vec<String> {
+    let mut argv = vec!["nix".to_owned(), "run".to_owned(), format!(".#{app}")];
+    if !args.is_empty() {
+        argv.push("--".to_owned());
+        argv.extend(args.iter().cloned());
+    }
+    argv
+}
+
+fn flake_task(app: &str, args: &[String]) -> Result<nxr_task::WorkflowTask, WorkflowError> {
+    if app.is_empty()
+        || !app
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '.')
+    {
+        return Err(WorkflowError::new(
+            exit::USAGE,
+            "remote task app name is invalid",
+        ));
+    }
+    Ok(nxr_task::WorkflowTask {
+        depends_on: Vec::new(),
+        platform: nxr_task::WorkflowPlatform::Any,
+        architecture: None,
+        resources: nxr_task::NodeResources::EMPTY,
+        environment: BTreeMap::new(),
+        working_directory: Some(".".to_owned()),
+        artifacts: Vec::new(),
+        inputs: Vec::new(),
+        operation: nxr_core::Operation::NativeCommand {
+            argv: remote_task_argv(app, args),
+        },
+        source_member: None,
+        remote_eligible: false,
+    })
+}
+
+/// Build the execution spec a flake task submits.
+///
+/// # Errors
+///
+/// Returns [`WorkflowError`] when the app name or working directory is rejected.
+pub(crate) fn flake_task_spec(
+    source: &nxr_task::SourceSetV1,
+    task_id: &str,
+    app: &str,
+    args: &[String],
+) -> Result<nxr_task::ExecutionSpecV2, WorkflowError> {
+    let task = flake_task(app, args)?;
+    let digest = nxr_task::workflow_definition_digest(format!("{task_id}\n{app}").as_bytes());
+    nxr_task::execution_spec_for_task(source, &digest, task_id, &task)
+        .map_err(|error| WorkflowError::new(exit::USAGE, error))
+}
+
+fn write_flake_task_files(
+    root: &Path,
+    task_id: &str,
+    app: &str,
+    args: &[String],
+    spec_out: &Path,
+    source_out: &Path,
+) -> Result<(), WorkflowError> {
+    let source = nxr_task::source_set_from_repo(root)
+        .map_err(|error| WorkflowError::new(exit::USAGE, error))?;
+    let spec = flake_task_spec(&source, task_id, app, args)?;
+    let source_text = serde_json::to_string_pretty(&source)
+        .map_err(|error| WorkflowError::new(exit::PROCESS_SUPERVISION, error.to_string()))?;
+    fs::write(source_out, source_text).map_err(|error| {
+        WorkflowError::new(
+            exit::PROCESS_SUPERVISION,
+            format!("write {}: {error}", source_out.display()),
+        )
+    })?;
+    let text = serde_json::to_string_pretty(&spec)
+        .map_err(|error| WorkflowError::new(exit::PROCESS_SUPERVISION, error.to_string()))?;
+    fs::write(spec_out, text).map_err(|error| {
+        WorkflowError::new(
+            exit::PROCESS_SUPERVISION,
+            format!("write {}: {error}", spec_out.display()),
+        )
+    })?;
+    Ok(())
+}
+
+fn resolve_paths(
+    name: &str,
+    prepared: Option<(PathBuf, PathBuf)>,
+) -> Result<(PathBuf, PathBuf, Option<tempfile::TempDir>), WorkflowError> {
+    if let Some((spec_path, source_path)) = prepared {
+        return Ok((spec_path, source_path, None));
+    }
+    prepare_paths(name)
 }
 
 fn prepare_paths(
@@ -1441,6 +1571,38 @@ mod tests {
     use std::sync::Mutex;
 
     static RUN_RECORD_TEST: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn remote_task_spec_is_native_nix_run() {
+        let source = nxr_task::SourceSetV1::fixture("abc");
+        let spec = flake_task_spec(
+            &source,
+            "console-backend",
+            "console-backend",
+            &["--print-build-logs".to_owned()],
+        )
+        .expect("spec");
+        assert_eq!(spec.leaf["kind"], "native_command");
+        assert_eq!(
+            spec.leaf["argv"],
+            serde_json::json!([
+                "nix",
+                "run",
+                ".#console-backend",
+                "--",
+                "--print-build-logs"
+            ])
+        );
+        assert_eq!(spec.task_id, "console-backend");
+    }
+
+    #[test]
+    fn remote_task_argv_omits_separator_without_args() {
+        assert_eq!(
+            remote_task_argv("console-backend", &[]),
+            ["nix", "run", ".#console-backend"]
+        );
+    }
 
     #[test]
     fn admission_jsonl_carries_the_queued_phase() {

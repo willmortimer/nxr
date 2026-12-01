@@ -36,7 +36,7 @@ use crate::commands::{
     affected, attach, cache, catalog, ci, complete, completion, configurations, context, daemon,
     doctor, doctor_builders, doctor_cache, doctor_determinate, doctor_env, envrc, explain, fmt,
     graph, history, init, inspect, inventory, list, manpage, mcp, migrate, nix_op, op, plan,
-    process_cmd, run, script, select, selectors, session, task, trust, ui, watch, workflow,
+    process_cmd, remote, run, script, select, selectors, session, task, trust, ui, watch, workflow,
 };
 use crate::error_format::format_error_message;
 use crate::flake::{ParseFlakeAppRefError, parse_flake_app_ref};
@@ -450,6 +450,7 @@ fn dispatch(cli: &Cli, runner: RunnerOutput) -> Result<i32, RunError> {
         Some(Command::Task {
             jobs,
             keep_going,
+            execution,
             watch,
             debounce,
             affected,
@@ -470,6 +471,22 @@ fn dispatch(cli: &Cli, runner: RunnerOutput) -> Result<i32, RunError> {
             non_interactive: _,
             args,
         }) => {
+            if execution == "remote" {
+                if *watch || *affected || tasks.len() != 1 {
+                    return Err(RunError::Usage(
+                        "remote execution submits one task".to_owned(),
+                    ));
+                }
+                let (root, task_id, app) = selectors::remote_task_target(
+                    cli.flake.as_deref(),
+                    cli.nix.as_deref(),
+                    cli.refresh_discovery,
+                    &nix_flags,
+                    &tasks[0],
+                )?;
+                return remote::submit_task_app(&root, &task_id, &app, args, cli.events.is_some())
+                    .map_err(RunError::from);
+            }
             let report_options = TaskReportOptions {
                 junit: junit.clone(),
                 sarif: sarif.clone(),

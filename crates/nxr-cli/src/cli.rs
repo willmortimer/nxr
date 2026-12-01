@@ -597,6 +597,9 @@ pub enum Command {
         /// Continue independent work after a failure (default: fail-fast)
         #[arg(long = "keep-going")]
         keep_going: bool,
+        /// `local` runs the task here. `remote` submits one task through `nixplane execution`.
+        #[arg(long, value_parser = ["local", "remote"], default_value = "local")]
+        execution: String,
         /// Watch flake root and rerun on changes
         #[arg(long = "watch", conflicts_with = "affected")]
         watch: bool,

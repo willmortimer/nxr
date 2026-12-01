@@ -504,6 +504,10 @@ nxr watch task:ci
 `nxr workflow` reads the optional `.nxr/workflows.toml` graph. `nxr task workflow`
 and `nxr task workflow:<task>` use that same planner. A bare task name still
 resolves through the flake task document and does not consult the workflow file.
+`nxr task <name> --execution remote` submits that one task through the same
+`nixplane execution` submit, poll, and fetch path. It writes a `native_command`
+leaf of `nix run .#<app> -- <args>` from the task's flake app. A union,
+`--affected`, or `--watch` is rejected. The default remains local.
 `workflow plan` prints the graph, including Windows-only leaves, and does not
 execute them. A task may declare `artifacts` (files or directories it produces)
 and `inputs` (dependency task names whose stored outputs it consumes). An input

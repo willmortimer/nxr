@@ -208,8 +208,17 @@ Options:
       --keep-going
           Continue independent work after a failure (default: fail-fast)
 
+      --execution <EXECUTION>
+          `local` runs the task here. `remote` submits one task through `nixplane execution`
+          
+          [default: local]
+          [possible values: local, remote]
+
       --root
           Run child from flake root
+
+      --dry-run
+          Print plan without execution
 
       --watch
           Watch flake root and rerun on changes
@@ -217,23 +226,23 @@ Options:
       --debounce <DEBOUNCE>
           Debounce window in milliseconds (`--watch` only)
 
-      --dry-run
-          Print plan without execution
+      --json
+          Emit JSON for data-returning commands
 
       --affected
           Run the union DAG of affected tasks (requires a path source)
 
-      --json
-          Emit JSON for data-returning commands
+      --nix <PATH>
+          Override Nix executable
 
       --base <REF>
           Collect changed paths from `git diff --name-only <base>...HEAD`
 
-      --nix <PATH>
-          Override Nix executable
-
   -s, --select
           Open interactive app/task selector
+
+      --refresh-discovery
+          Ignore nxr discovery cache
 
       --working-tree
           Include unstaged, staged, and untracked working-tree paths
@@ -241,23 +250,23 @@ Options:
       --all-changes <REF>
           Union of `--base <ref>` range and `--working-tree`
 
-      --refresh-discovery
-          Ignore nxr discovery cache
-
       --offline
           Forward `--offline` to Nix when supported
-
-      --strict
-          Include unknown tasks in the affected set (default unless `--no-strict`)
 
       --accept-flake-config
           Forward `--accept-flake-config` to Nix when supported
 
-      --no-strict
-          Omit unknown tasks from the affected set
+      --strict
+          Include unknown tasks in the affected set (default unless `--no-strict`)
 
       --nix-option <KEY=VAL>
           Forward `--option KEY VAL` to Nix (repeatable; `KEY=VAL`)
+
+      --no-strict
+          Omit unknown tasks from the affected set
+
+      --nix-arg <ARG>
+          Forward arbitrary Nix argv fragments (repeatable)
 
       --path <PATH>
           Explicit repository-relative changed paths (with `--affected` or `changed`)
@@ -265,17 +274,11 @@ Options:
       --junit <PATH>
           Write JUnit XML to PATH after the run
 
-      --nix-arg <ARG>
-          Forward arbitrary Nix argv fragments (repeatable)
-
-      --sarif <PATH>
-          Write SARIF 2.1.0 to PATH after the run
-
       --shell <NAME>
           Execute through a named `devShell` (`nix develop <flake>#<name> -c <nix> run …`)
 
-      --coverage <PATH>
-          Write coverage JSON stub to PATH after the run
+      --sarif <PATH>
+          Write SARIF 2.1.0 to PATH after the run
 
       --shell-mode <MODE>
           When to wrap in `--shell` (`smart` skips when `NXR_DEV_SHELL` matches)
@@ -287,26 +290,26 @@ Options:
           
           [default: smart]
 
-      --benchmark <PATH>
-          Write benchmark JSON stub to PATH after the run
-
       --clean-env
           Run with reduced inherited environment
 
-      --inputs <FILE>
-          Read node-scoped typed values from an nxr-input-values-v1 document
+      --coverage <PATH>
+          Write coverage JSON stub to PATH after the run
+
+      --benchmark <PATH>
+          Write benchmark JSON stub to PATH after the run
 
       --keep-env <NAME>
           Preserve variable in clean mode (repeatable)
 
-      --interactive
-          Request terminal input collection (requires stdin and stderr TTYs)
+      --inputs <FILE>
+          Read node-scoped typed values from an nxr-input-values-v1 document
 
       --set-env <KEY=VALUE>
           Set or replace a variable (`KEY=VALUE`, repeatable)
 
-      --non-interactive
-          Never prompt for missing task inputs
+      --interactive
+          Request terminal input collection (requires stdin and stderr TTYs)
 
       --unset-env <NAME>
           Remove a variable (repeatable)
@@ -314,11 +317,14 @@ Options:
       --context <NAME>
           Named execution context for script/task runs (schema v2)
 
-      --set <NAME=VALUE>
-          Set a typed task parameter (`NAME=VALUE`, repeatable; fail-closed when required)
+      --non-interactive
+          Never prompt for missing task inputs
 
   -q, --quiet...
           Suppress non-error nxr messages
+
+      --set <NAME=VALUE>
+          Set a typed task parameter (`NAME=VALUE`, repeatable; fail-closed when required)
 
   -v, --verbose...
           Increase runner diagnostics
