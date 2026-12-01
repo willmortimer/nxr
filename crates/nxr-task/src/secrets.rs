@@ -626,7 +626,12 @@ mod tests {
         binding.reference = Some("echo-args".to_owned());
         bindings.bindings.insert("x".to_owned(), binding);
         let resolved = resolve_context_secrets(
-            &[entry("ARGS", "x", SecretDelivery::Env, SecretProvider::File)],
+            &[entry(
+                "ARGS",
+                "x",
+                SecretDelivery::Env,
+                SecretProvider::File,
+            )],
             &bindings,
             |_| None,
         )
@@ -645,7 +650,12 @@ mod tests {
             .bindings
             .insert("p".to_owned(), kage_binding(Some("deny/me")));
         let error = resolve_context_secrets(
-            &[entry("TOKEN", "p", SecretDelivery::Env, SecretProvider::File)],
+            &[entry(
+                "TOKEN",
+                "p",
+                SecretDelivery::Env,
+                SecretProvider::File,
+            )],
             &bindings,
             |_| None,
         )
@@ -658,7 +668,12 @@ mod tests {
         missing.path = Some("/nonexistent/kage".to_owned());
         bindings.bindings.insert("p".to_owned(), missing);
         let error = resolve_context_secrets(
-            &[entry("TOKEN", "p", SecretDelivery::Env, SecretProvider::File)],
+            &[entry(
+                "TOKEN",
+                "p",
+                SecretDelivery::Env,
+                SecretProvider::File,
+            )],
             &bindings,
             |_| None,
         )
@@ -673,8 +688,18 @@ mod tests {
             .bindings
             .insert("acme/prod/db".to_owned(), kage_binding(None));
         let entries = [
-            entry("DB", "acme/prod/db", SecretDelivery::Env, SecretProvider::Env),
-            entry("HOME_TOKEN", "NXR_TOKEN", SecretDelivery::Env, SecretProvider::Env),
+            entry(
+                "DB",
+                "acme/prod/db",
+                SecretDelivery::Env,
+                SecretProvider::Env,
+            ),
+            entry(
+                "HOME_TOKEN",
+                "NXR_TOKEN",
+                SecretDelivery::Env,
+                SecretProvider::Env,
+            ),
         ];
         assert_eq!(
             refs_requiring_trust(&entries, &bindings),
