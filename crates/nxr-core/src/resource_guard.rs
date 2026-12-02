@@ -330,6 +330,14 @@ pub fn launch_writer(request: &WriterRequest) -> Result<LaunchedWriter, String> 
     if request.argv.is_empty() {
         return Err("writer command is empty".to_owned());
     }
+    for (key, _) in &request.env {
+        if crate::env_policy::is_kage_workload_credential(key) {
+            eprintln!(
+                "nxr: warning: secret binding delivers Kage workload credential `{key}` to the task; \
+                 the task can use it to read other Kage secrets"
+            );
+        }
+    }
     if request.output_dirs.is_empty() {
         let child = spawn_direct(request, false)?;
         let writer_pid = child.id();
@@ -394,6 +402,9 @@ fn launch_guardian_process(request: &WriterRequest, bin: &Path) -> Result<Launch
         .env("NXR_GUARDIAN_STATUS", &status_path)
         .stdin(Stdio::null())
         .stderr(Stdio::null());
+    // The guardian is nxr, but the writer inherits its environment. Explicit
+    // credential values travel in `NXR_GUARDIAN_ENV` and are re-applied there.
+    crate::env_policy::scrub_kage_workload_credentials(&mut command, |_| false);
     if let Some(cwd) = &request.cwd {
         command.env("NXR_GUARDIAN_CWD", cwd);
     }
@@ -487,6 +498,14 @@ fn wait_ready(guardian: &mut Child, status_path: &Path) -> Result<u32, String> {
     Err("guardian did not become ready".to_owned())
 }
 
+/// Kage workload credentials never reach a writer unless `request.env`
+/// sets that exact name (a resolved secret binding).
+fn scrub_writer_credentials(command: &mut Command, request: &WriterRequest) {
+    crate::env_policy::scrub_kage_workload_credentials(command, |name| {
+        request.env.iter().any(|(key, _)| key == name)
+    });
+}
+
 fn spawn_direct(request: &WriterRequest, wrap_probe: bool) -> Result<Child, String> {
     let probe_file = if wrap_probe {
         write_probe_file(request.probe_script.as_deref())?
@@ -515,6 +534,7 @@ fn spawn_direct(request: &WriterRequest, wrap_probe: bool) -> Result<Child, Stri
     for (key, value) in &request.env {
         command.env(key, value);
     }
+    scrub_writer_credentials(&mut command, request);
     if let Some(path) = &probe_file {
         command.env("NXR_LEAF_PROBE_FILE", path);
     }
@@ -716,6 +736,7 @@ fn spawn_guardian_writer(request: &WriterRequest) -> Result<Child, String> {
     for (key, value) in &request.env {
         command.env(key, value);
     }
+    scrub_writer_credentials(&mut command, request);
     command.env_remove("NXR_RESOURCE_GUARDIAN");
     command.env_remove("NXR_GUARDIAN_DIRS");
     command.env_remove("NXR_GUARDIAN_ARGV");

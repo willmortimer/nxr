@@ -1,7 +1,7 @@
 //! Environment policy for planned and executed child processes.
 
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::process::Command;
 
 use serde::de::{self, MapAccess, Visitor};
@@ -31,6 +31,52 @@ pub enum EnvironmentPolicy {
         set: BTreeMap<String, String>,
         unset: Vec<String>,
     },
+}
+
+/// Environment variables that carry the credential used to obtain secrets from
+/// the Kage Vault Server.
+///
+/// nxr never passes these to a task process: a task that receives one Kage
+/// secret must not also receive the means to fetch others. The `kage secret
+/// resolve` child that nxr runs to resolve bindings does inherit them.
+///
+/// Local copy; the source of truth is kage's
+/// `kage_vault_api::WORKLOAD_CREDENTIAL_ENV`. nxr must not depend on kage
+/// crates, so keep this list in sync by hand.
+pub const KAGE_WORKLOAD_CREDENTIAL_ENV: &[&str] = &[
+    "KAGE_VAULT_TOKEN",
+    "KAGE_VAULT_TOKEN_FD",
+    "KAGE_SPIFFE_JWT",
+    "KAGE_SPIFFE_JWT_FILE",
+    "KAGE_SPIFFE_CERT",
+    "KAGE_SPIFFE_KEY",
+    "KAGE_SPIFFE_KEY_FD",
+];
+
+/// Returns `true` when `name` is a Kage workload credential variable.
+#[must_use]
+pub fn is_kage_workload_credential(name: &str) -> bool {
+    KAGE_WORKLOAD_CREDENTIAL_ENV.contains(&name)
+}
+
+/// Remove every Kage workload credential from `command`, except names for
+/// which `explicit` returns `true` (values the caller set on purpose, such as
+/// a resolved secret binding). Returns the names that were kept.
+///
+/// For spawn paths that do not go through [`EnvironmentPolicy::apply_with_overrides`].
+pub fn scrub_kage_workload_credentials(
+    command: &mut Command,
+    explicit: impl Fn(&str) -> bool,
+) -> Vec<&'static str> {
+    let mut kept = Vec::new();
+    for &name in KAGE_WORKLOAD_CREDENTIAL_ENV {
+        if explicit(name) {
+            kept.push(name);
+        } else {
+            command.env_remove(name);
+        }
+    }
+    kept
 }
 
 /// Default variables retained in `--clean-env` mode (inspectable allowlist).
@@ -111,11 +157,30 @@ impl EnvironmentPolicy {
     ///
     /// Overrides are never written into serialized plans. Variables listed in
     /// `unset` win over both policy `set` and overrides.
+    ///
+    /// In every mode, Kage workload credentials ([`KAGE_WORKLOAD_CREDENTIAL_ENV`])
+    /// are removed from the command last. The only way one reaches the task is
+    /// a spawn-time override (a resolved secret binding) that targets that exact
+    /// name; nxr warns when that happens. Naming a credential in policy `keep`
+    /// or `set` does not keep it: the variable is removed and nxr warns.
     pub fn apply_with_overrides(
         &self,
         command: &mut Command,
         overrides: &BTreeMap<String, String>,
     ) {
+        for warning in self.apply_with_overrides_from(command, overrides, std::env::vars_os()) {
+            eprintln!("nxr: warning: {warning}");
+        }
+    }
+
+    /// [`Self::apply_with_overrides`] with an explicit caller environment for
+    /// `Clean` mode. Returns warnings instead of printing them.
+    fn apply_with_overrides_from(
+        &self,
+        command: &mut Command,
+        overrides: &BTreeMap<String, String>,
+        caller_env: impl IntoIterator<Item = (OsString, OsString)>,
+    ) -> Vec<String> {
         let unset = self.unset_names();
         match self {
             Self::Inherit => {}
@@ -131,7 +196,7 @@ impl EnvironmentPolicy {
             }
             Self::Clean { keep, set, .. } => {
                 command.env_clear();
-                for (key, value) in std::env::vars_os() {
+                for (key, value) in caller_env {
                     let Some(name) = key.to_str() else {
                         continue;
                     };
@@ -158,6 +223,44 @@ impl EnvironmentPolicy {
         for name in &unset {
             command.env_remove(name);
         }
+        self.scrub_kage_credentials(command, overrides, &unset)
+    }
+
+    /// Remove Kage workload credentials unless a spawn-time override targets
+    /// the exact name (and `unset` does not remove it). Returns warnings.
+    fn scrub_kage_credentials(
+        &self,
+        command: &mut Command,
+        overrides: &BTreeMap<String, String>,
+        unset: &[String],
+    ) -> Vec<String> {
+        let (keep, set): (&[String], Option<&BTreeMap<String, String>>) = match self {
+            Self::Inherit => (&[], None),
+            Self::InheritWith { keep, set, .. } | Self::Clean { keep, set, .. } => {
+                (keep.as_slice(), Some(set))
+            }
+        };
+        let mut warnings = Vec::new();
+        for &name in KAGE_WORKLOAD_CREDENTIAL_ENV {
+            let unset_here = unset.iter().any(|u| u == name);
+            if overrides.contains_key(name) && !unset_here {
+                warnings.push(format!(
+                    "secret binding delivers Kage workload credential `{name}` to the task; \
+                     the task can use it to read other Kage secrets"
+                ));
+                continue;
+            }
+            command.env_remove(name);
+            let named_in_keep = keep.iter().any(|k| k == name);
+            let named_in_set = set.is_some_and(|set| set.contains_key(name));
+            if !unset_here && (named_in_keep || named_in_set) {
+                warnings.push(format!(
+                    "environment policy names Kage workload credential `{name}`; \
+                     it is never passed to tasks except through a secret binding, so it was removed"
+                ));
+            }
+        }
+        warnings
     }
 
     fn unset_names(&self) -> Vec<String> {
@@ -301,7 +404,47 @@ mod tests {
     use std::collections::BTreeMap;
     use std::process::Command;
 
-    use super::{CLEAN_ENV_ALLOWLIST, EnvironmentPolicy, parse_env_name, parse_set_env};
+    use std::ffi::{OsStr, OsString};
+
+    use super::{
+        CLEAN_ENV_ALLOWLIST, EnvironmentPolicy, KAGE_WORKLOAD_CREDENTIAL_ENV, parse_env_name,
+        parse_set_env, scrub_kage_workload_credentials,
+    };
+
+    /// A command whose environment carries every Kage credential, as if the
+    /// caller had them exported.
+    fn command_with_credentials() -> Command {
+        let mut command = Command::new("true");
+        for name in KAGE_WORKLOAD_CREDENTIAL_ENV {
+            command.env(*name, "caller-credential");
+        }
+        command
+    }
+
+    fn caller_env_with_credentials() -> Vec<(OsString, OsString)> {
+        let mut env = vec![(OsString::from("HOME"), OsString::from("/home/test"))];
+        for name in KAGE_WORKLOAD_CREDENTIAL_ENV {
+            env.push((OsString::from(*name), OsString::from("caller-credential")));
+        }
+        env
+    }
+
+    fn env_value<'a>(command: &'a Command, name: &str) -> Option<Option<&'a OsStr>> {
+        command
+            .get_envs()
+            .find(|(key, _)| *key == OsStr::new(name))
+            .map(|(_, value)| value)
+    }
+
+    fn assert_credentials_removed(command: &Command) {
+        for name in KAGE_WORKLOAD_CREDENTIAL_ENV {
+            assert_eq!(
+                env_value(command, name),
+                Some(None),
+                "{name} must be removed from the task command"
+            );
+        }
+    }
 
     #[test]
     fn inherit_round_trips_as_string() {
@@ -407,6 +550,131 @@ mod tests {
                 .get_envs()
                 .any(|(key, value)| { key == "NXR_OVERRIDE_UNSET" && value.is_none() })
         );
+    }
+
+    #[test]
+    fn inherit_removes_kage_credentials() {
+        let mut command = command_with_credentials();
+        let warnings = EnvironmentPolicy::Inherit.apply_with_overrides_from(
+            &mut command,
+            &BTreeMap::new(),
+            caller_env_with_credentials(),
+        );
+        assert_credentials_removed(&command);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn plain_apply_removes_kage_credentials() {
+        let mut command = command_with_credentials();
+        EnvironmentPolicy::Inherit.apply(&mut command);
+        assert_credentials_removed(&command);
+    }
+
+    #[test]
+    fn inherit_with_removes_kage_credentials_even_when_set() {
+        let policy = EnvironmentPolicy::inherit_with(
+            ["KAGE_SPIFFE_JWT_FILE".to_owned()],
+            [
+                ("KAGE_VAULT_TOKEN".to_owned(), "from-policy".to_owned()),
+                ("NXR_UNRELATED".to_owned(), "1".to_owned()),
+            ],
+            [],
+        );
+        let mut command = command_with_credentials();
+        let warnings = policy.apply_with_overrides_from(
+            &mut command,
+            &BTreeMap::new(),
+            caller_env_with_credentials(),
+        );
+        assert_credentials_removed(&command);
+        assert_eq!(
+            env_value(&command, "NXR_UNRELATED"),
+            Some(Some(OsStr::new("1")))
+        );
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings.iter().any(|w| w.contains("KAGE_VAULT_TOKEN")));
+        assert!(warnings.iter().any(|w| w.contains("KAGE_SPIFFE_JWT_FILE")));
+    }
+
+    #[test]
+    fn clean_does_not_keep_kage_credentials() {
+        let keep: Vec<String> = KAGE_WORKLOAD_CREDENTIAL_ENV
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+        let policy = EnvironmentPolicy::clean(keep, [], []);
+        let mut command = command_with_credentials();
+        let warnings = policy.apply_with_overrides_from(
+            &mut command,
+            &BTreeMap::new(),
+            caller_env_with_credentials(),
+        );
+        for name in KAGE_WORKLOAD_CREDENTIAL_ENV {
+            assert!(
+                !matches!(env_value(&command, name), Some(Some(_))),
+                "{name} must not reach the task in clean mode"
+            );
+        }
+        assert_eq!(
+            env_value(&command, "HOME"),
+            Some(Some(OsStr::new("/home/test")))
+        );
+        assert_eq!(warnings.len(), KAGE_WORKLOAD_CREDENTIAL_ENV.len());
+    }
+
+    #[test]
+    fn secret_binding_override_may_target_a_kage_credential() {
+        let overrides =
+            BTreeMap::from([("KAGE_VAULT_TOKEN".to_owned(), "bound-secret".to_owned())]);
+        for policy in [
+            EnvironmentPolicy::Inherit,
+            EnvironmentPolicy::inherit_with([], [("A".to_owned(), "1".to_owned())], []),
+            EnvironmentPolicy::clean([], [], []),
+        ] {
+            let mut command = command_with_credentials();
+            let warnings = policy.apply_with_overrides_from(
+                &mut command,
+                &overrides,
+                caller_env_with_credentials(),
+            );
+            assert_eq!(
+                env_value(&command, "KAGE_VAULT_TOKEN"),
+                Some(Some(OsStr::new("bound-secret"))),
+                "{policy:?}"
+            );
+            // After `env_clear`, `env_remove` drops the entry instead of
+            // recording `(key, None)`; either way the task never sees it.
+            assert!(
+                !matches!(env_value(&command, "KAGE_SPIFFE_JWT"), Some(Some(_))),
+                "{policy:?}"
+            );
+            assert_eq!(warnings.len(), 1, "{policy:?}: {warnings:?}");
+            assert!(warnings[0].contains("KAGE_VAULT_TOKEN"));
+        }
+    }
+
+    #[test]
+    fn unset_beats_a_credential_override() {
+        let policy = EnvironmentPolicy::inherit_with([], [], ["KAGE_VAULT_TOKEN".to_owned()]);
+        let overrides =
+            BTreeMap::from([("KAGE_VAULT_TOKEN".to_owned(), "bound-secret".to_owned())]);
+        let mut command = command_with_credentials();
+        let warnings = policy.apply_with_overrides_from(&mut command, &overrides, Vec::new());
+        assert_eq!(env_value(&command, "KAGE_VAULT_TOKEN"), Some(None));
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn scrub_helper_keeps_only_explicit_names() {
+        let mut command = command_with_credentials();
+        let kept = scrub_kage_workload_credentials(&mut command, |name| name == "KAGE_SPIFFE_CERT");
+        assert_eq!(kept, vec!["KAGE_SPIFFE_CERT"]);
+        assert_eq!(
+            env_value(&command, "KAGE_SPIFFE_CERT"),
+            Some(Some(OsStr::new("caller-credential")))
+        );
+        assert_eq!(env_value(&command, "KAGE_VAULT_TOKEN_FD"), Some(None));
     }
 
     #[test]

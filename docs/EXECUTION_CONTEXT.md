@@ -546,6 +546,36 @@ nxr (Kage docs: `docs/runtime/PROJECT_CONTRACTS.md`).
 Project trust (`[trusted_projects."github.com/org/repo"]` with `allowed_secrets`)
 is required before non-env secrets resolve when trust entries exist.
 
+##### Kage workload credentials never reach the task
+
+The `kage secret resolve` child inherits nxr's environment, because it needs
+the credential that obtains secrets from the Kage Vault Server. The task does
+not. In every environment mode (`inherit`, `inherit` with keep/set/unset, and
+`clean`) nxr removes these variables from the task process after the policy
+and spawn-time overrides are applied:
+
+`KAGE_VAULT_TOKEN`, `KAGE_VAULT_TOKEN_FD`, `KAGE_SPIFFE_JWT`,
+`KAGE_SPIFFE_JWT_FILE`, `KAGE_SPIFFE_CERT`, `KAGE_SPIFFE_KEY`,
+`KAGE_SPIFFE_KEY_FD`.
+
+nxr keeps its own copy of this list (`nxr_core::KAGE_WORKLOAD_CREDENTIAL_ENV`);
+the source of truth is Kage's `kage_vault_api::WORKLOAD_CREDENTIAL_ENV`. The
+same removal applies to resource-guarded writers (cargo leaves), owned
+background runs and execution-spec runs.
+
+- Naming one of them in `keep` or `set` does not keep it: nxr removes it and
+  prints a warning.
+- The only way one reaches a task is a secret binding whose slot targets that
+  exact name. nxr allows it and warns, since the task can then read other Kage
+  secrets. `unset` still wins.
+
+Removing a variable is not isolation. `KAGE_SPIFFE_JWT_FILE`,
+`KAGE_SPIFFE_CERT` and `KAGE_SPIFFE_KEY` name files, and a task running as the
+same user can still open those files if it knows or guesses the path. Real
+isolation needs the credential delivered on a file descriptor that is not
+passed to the task (`KAGE_VAULT_TOKEN_FD`, `KAGE_SPIFFE_KEY_FD`), the SPIFFE
+Workload API, or running the task under a separate UID or sandbox.
+
 #### Delivery modes (C5)
 
 | Mode | Behavior |

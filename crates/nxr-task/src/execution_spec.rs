@@ -308,6 +308,9 @@ pub fn execute_spec_locally(
     for (key, value) in &spec.environment.ordinary {
         command.env(key, value);
     }
+    // Ordinary spec environment is not a secret binding: never let it carry a
+    // Kage workload credential to the task.
+    nxr_core::scrub_kage_workload_credentials(&mut command, |_| false);
     crate::compiler_cache::apply_compiler_cache(
         &mut command,
         &crate::compiler_cache::compiler_cache_from_process(),

@@ -903,6 +903,9 @@ fn direct_child(
     for (key, value) in cache_env {
         child.env(key, value);
     }
+    crate::env_policy::scrub_kage_workload_credentials(&mut child, |name| {
+        cache_env.iter().any(|(key, _)| key == name)
+    });
     #[cfg(unix)]
     {
         child.process_group(0);

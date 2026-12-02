@@ -87,7 +87,10 @@ pub use ecosystem::{
     AdapterError, ECOSYSTEM_GRAPH_SCHEMA_VERSION, EcosystemGraph, EcosystemGraphAdapter,
     EdgeConfidence, EdgeKind, GraphEdge, GraphNode, StaticJsonAdapter,
 };
-pub use env_policy::{CLEAN_ENV_ALLOWLIST, EnvironmentPolicy, parse_env_name, parse_set_env};
+pub use env_policy::{
+    CLEAN_ENV_ALLOWLIST, EnvironmentPolicy, KAGE_WORKLOAD_CREDENTIAL_ENV,
+    is_kage_workload_credential, parse_env_name, parse_set_env, scrub_kage_workload_credentials,
+};
 pub use eval_worker::{
     EVAL_WORKER_ENV, EvalKind, EvalPrepareParams, EvalWorkerCache, MAX_EVAL_ENTRIES,
     MAX_EVAL_JSON_BYTES, eval_worker_enabled,
